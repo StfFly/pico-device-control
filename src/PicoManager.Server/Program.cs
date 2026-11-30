@@ -86,8 +86,11 @@ builder.Services.AddSingleton<ScreenMonitorService>();
 builder.Services.AddSingleton<PicoDeviceManager>();
 builder.Services.AddSingleton<AdbService>();
 builder.Services.AddSingleton<OtaService>();
-builder.Services.AddHostedService<PicoSdkService>();
+builder.Services.AddSingleton<PicoSdkService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<PicoSdkService>());
 builder.Services.AddHostedService<UdpCommandService>();
+builder.Services.AddSingleton<VoiceServiceHost>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<VoiceServiceHost>());
 
 builder.Services.AddCors(options =>
 {
@@ -103,7 +106,20 @@ builder.Services.AddCors(options =>
 var app = builder.Build();
 
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        // 禁用 HTML, JS 强缓存，确保 OTA 升级或代码更新后浏览器始终加载最新版本
+        var path = ctx.Context.Request.Path.Value?.ToLowerInvariant() ?? "";
+        if (path.EndsWith(".html") || path.EndsWith(".js") || path.EndsWith(".json") || string.IsNullOrEmpty(path) || path == "/")
+        {
+            ctx.Context.Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+            ctx.Context.Response.Headers["Pragma"] = "no-cache";
+            ctx.Context.Response.Headers["Expires"] = "0";
+        }
+    }
+});
 
 app.UseRouting();
 app.UseCors("AllowAll");

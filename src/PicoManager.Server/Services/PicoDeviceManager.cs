@@ -723,6 +723,14 @@ namespace PicoManager.Server.Services
             return ret;
         }
 
+        public int SetMonitorQuality(string sn, PXREAMonitorQuality quality)
+        {
+            if (!_sdkActive) return -1;
+            int ret = PXREAOpenApi.SetMonitorScreenQuality(sn, quality);
+            Console.WriteLine($"[PICO SDK] 调整设备屏幕监控流画质 SN: {sn}, Quality: {quality}, ret={ret}");
+            return ret;
+        }
+
         // ======================== 批量操作 ========================
 
         public async Task<int> BatchStartAppAsync(List<string> snList, string packageName, string extraJson = "")

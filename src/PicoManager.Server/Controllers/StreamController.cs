@@ -6,6 +6,7 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using PicoManager.Server.Models;
+using PicoManager.Server.Native;
 using PicoManager.Server.Services;
 
 namespace PicoManager.Server.Controllers
@@ -57,6 +58,19 @@ namespace PicoManager.Server.Controllers
             int ret = _deviceManager.StopMonitor(sn);
             var status = _screenMonitorService.GetStreamStatus(sn);
             return Ok(new { success = true, ret, status });
+        }
+
+        [HttpPost("{sn}/quality")]
+        public IActionResult SetStreamQuality(string sn, [FromQuery] string quality)
+        {
+            PXREAMonitorQuality q = quality?.ToLowerInvariant() switch
+            {
+                "1080p" => PXREAMonitorQuality.Quality1080P,
+                "720p" => PXREAMonitorQuality.Quality720P,
+                _ => PXREAMonitorQuality.Quality480P
+            };
+            int ret = _deviceManager.SetMonitorQuality(sn, q);
+            return Ok(new { success = (ret == 0), ret, quality = q.ToString() });
         }
 
         [HttpGet("{sn}/frame")]

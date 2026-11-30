@@ -12,8 +12,8 @@ namespace PicoManager.Server.Services
 {
     public class OtaVersionInfo
     {
-        public string Version { get; set; } = "v1.3.0";
-        public string BuildTime { get; set; } = "2026-11-17 16:50";
+        public string Version { get; set; } = "v1.4.1";
+        public string BuildTime { get; set; } = "2026-11-21 14:40";
         public string Channel { get; set; } = "Release (商用稳定版)";
         public string OsPlatform { get; set; } = Environment.OSVersion.ToString();
         public string DotNetVersion { get; set; } = Environment.Version.ToString();
@@ -80,36 +80,40 @@ namespace PicoManager.Server.Services
                 var cleanExtractedDir = extractedDir.TrimEnd('\\', '/');
                 var cleanStagingDir = stagingDir.TrimEnd('\\', '/');
 
-                // 生成批处理脚本
+                // 生成升级批处理脚本（采用纯 ASCII 指令与标准 CRLF，杜绝任何编码与句柄锁死问题）
                 var batPath = Path.Combine(cleanBaseDir, "_apply_ota.bat");
                 var batContent = new StringBuilder();
-                batContent.AppendLine("@echo off");
-                batContent.AppendLine("chcp 65001 >nul");
-                batContent.AppendLine("echo ===================================================");
-                batContent.AppendLine("echo [PICO OTA] 正在执行系统远程更新，请稍候...");
-                batContent.AppendLine("echo ===================================================");
-                batContent.AppendLine("timeout /t 1 /nobreak >nul");
-                batContent.AppendLine("taskkill /F /IM PicoManager.Server.exe >nul 2>nul");
-                batContent.AppendLine("timeout /t 2 /nobreak >nul");
-                batContent.AppendLine("REM 1. 强力备份现有配置文件，杜绝更新丢失用户自定义游戏与机位别名");
-                batContent.AppendLine($"if exist \"{cleanBaseDir}\\config.json\" copy /Y \"{cleanBaseDir}\\config.json\" \"{cleanBaseDir}\\config.json.user_backup\" >nul");
-                batContent.AppendLine($"if exist \"{cleanBaseDir}\\..\\config.json\" copy /Y \"{cleanBaseDir}\\..\\config.json\" \"{cleanBaseDir}\\..\\config.json.user_backup\" >nul");
-                batContent.AppendLine("REM 2. 从更新临时源彻底删除默认 config.json，杜绝源头覆盖");
-                batContent.AppendLine($"if exist \"{cleanExtractedDir}\\config.json\" del /F /Q \"{cleanExtractedDir}\\config.json\" >nul");
-                batContent.AppendLine($"if exist \"{cleanExtractedDir}\\server\\config.json\" del /F /Q \"{cleanExtractedDir}\\server\\config.json\" >nul");
-                batContent.AppendLine("REM 3. 执行热替换");
-                batContent.AppendLine($"robocopy \"{cleanExtractedDir}\" \"{cleanBaseDir}\" /E /R:5 /W:1 /XF config.json config.json.bak config.json.tmp config.json.user_backup _apply_ota.bat /XD _ota_staging logs /NFL /NDL /NJH /NJS >nul");
-                batContent.AppendLine("REM 4. 强制还原用户原始配置");
-                batContent.AppendLine($"if exist \"{cleanBaseDir}\\config.json.user_backup\" copy /Y \"{cleanBaseDir}\\config.json.user_backup\" \"{cleanBaseDir}\\config.json\" >nul");
-                batContent.AppendLine($"if exist \"{cleanBaseDir}\\..\\config.json.user_backup\" copy /Y \"{cleanBaseDir}\\..\\config.json.user_backup\" \"{cleanBaseDir}\\..\\config.json\" >nul");
-                batContent.AppendLine("echo [PICO OTA] 文件热替换完毕，正在启动最新版本服务...");
-                batContent.AppendLine($"start \"\" \"{Path.Combine(cleanBaseDir, "PicoManager.Server.exe")}\"");
-                batContent.AppendLine("timeout /t 2 /nobreak >nul");
-                batContent.AppendLine($"rmdir /S /Q \"{cleanStagingDir}\" 2>nul");
-                batContent.AppendLine($"del \"%~f0\" 2>nul");
-                batContent.AppendLine("exit");
+                batContent.Append("@echo off\r\n");
+                batContent.Append("title PICO OTA Updater\r\n");
+                batContent.Append("echo ===================================================\r\n");
+                batContent.Append("echo [PICO OTA] Updating PicoManager Server, please wait...\r\n");
+                batContent.Append("echo ===================================================\r\n");
+                batContent.Append("taskkill /F /IM PicoManager.Server.exe >nul 2>nul\r\n");
+                batContent.Append(":wait_process_exit\r\n");
+                batContent.Append("timeout /t 1 /nobreak >nul\r\n");
+                batContent.Append("tasklist /FI \"IMAGENAME eq PicoManager.Server.exe\" 2>nul | find /I \"PicoManager.Server.exe\" >nul\r\n");
+                batContent.Append("if not errorlevel 1 goto wait_process_exit\r\n");
+                batContent.Append("timeout /t 1 /nobreak >nul\r\n");
+                batContent.Append("REM 1. Backup existing config.json to preserve user settings\r\n");
+                batContent.Append($"if exist \"{cleanBaseDir}\\config.json\" copy /Y \"{cleanBaseDir}\\config.json\" \"{cleanBaseDir}\\config.json.user_backup\" >nul\r\n");
+                batContent.Append($"if exist \"{cleanBaseDir}\\..\\config.json\" copy /Y \"{cleanBaseDir}\\..\\config.json\" \"{cleanBaseDir}\\..\\config.json.user_backup\" >nul\r\n");
+                batContent.Append("REM 2. Delete default config.json from staging source\r\n");
+                batContent.Append($"if exist \"{cleanExtractedDir}\\config.json\" del /F /Q \"{cleanExtractedDir}\\config.json\" >nul\r\n");
+                batContent.Append($"if exist \"{cleanExtractedDir}\\server\\config.json\" del /F /Q \"{cleanExtractedDir}\\server\\config.json\" >nul\r\n");
+                batContent.Append("REM 3. Hot replace all binaries and static assets\r\n");
+                batContent.Append($"robocopy \"{cleanExtractedDir}\" \"{cleanBaseDir}\" /E /R:5 /W:1 /XF config.json config.json.bak config.json.tmp config.json.user_backup _apply_ota.bat /XD _ota_staging logs /NFL /NDL /NJH /NJS >nul\r\n");
+                batContent.Append("REM 4. Restore user configuration\r\n");
+                batContent.Append($"if exist \"{cleanBaseDir}\\config.json.user_backup\" copy /Y \"{cleanBaseDir}\\config.json.user_backup\" \"{cleanBaseDir}\\config.json\" >nul\r\n");
+                batContent.Append($"if exist \"{cleanBaseDir}\\..\\config.json.user_backup\" copy /Y \"{cleanBaseDir}\\..\\config.json.user_backup\" \"{cleanBaseDir}\\..\\config.json\" >nul\r\n");
+                batContent.Append("echo [PICO OTA] Update complete, restarting service...\r\n");
+                batContent.Append($"cd /d \"{cleanBaseDir}\"\r\n");
+                batContent.Append($"start \"\" \"{Path.Combine(cleanBaseDir, "PicoManager.Server.exe")}\"\r\n");
+                batContent.Append("timeout /t 2 /nobreak >nul\r\n");
+                batContent.Append($"rmdir /S /Q \"{cleanStagingDir}\" 2>nul\r\n");
+                batContent.Append("del \"%~f0\" 2>nul\r\n");
+                batContent.Append("exit\r\n");
 
-                await File.WriteAllTextAsync(batPath, batContent.ToString(), new UTF8Encoding(false));
+                await File.WriteAllTextAsync(batPath, batContent.ToString(), Encoding.ASCII);
 
                 _logger.LogInformation("[OTA] 启动升级守护脚本并安全退出当前服务端...");
 

@@ -30,6 +30,7 @@ namespace PicoManager.Server.Models
         public bool EnableSimulatorFallback { get; set; } = true;
         public List<AppProject> Projects { get; set; } = new();
         public List<DeviceGroup> Groups { get; set; } = new();
+        public VoiceConfig VoiceConfig { get; set; } = new();
         public Dictionary<string, string> HeadsetAliases { get; set; } = new();
         /// <summary>
         /// 机器号或 SN 与默认启动游戏项目 Id 或包名的持久化映射表

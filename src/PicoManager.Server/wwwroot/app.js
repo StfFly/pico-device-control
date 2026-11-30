@@ -27,6 +27,17 @@ function safeSetText(id, text) {
   if (el) el.innerText = text;
 }
 
+// HTML 安全转义函数，杜绝 XSS 与字符串拼接未定义异常
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // 全局状态
 let devices = new Map();
 let projects = [];
@@ -157,6 +168,11 @@ function startSignalR() {
   hubConnection.on('UdpCommandReceived', (info) => {
     playSound(info.success ? 'success' : 'warning');
     showToast(`📡 [UDP指令] ${info.message}`, info.success ? 'info' : 'warning');
+  });
+
+  hubConnection.on('OnVoiceBroadcastAlert', (payload) => {
+    console.log('[VoiceBroadcast] 接收到语音广播:', payload);
+    showToast(`📢 广播播报: ${payload.message}`, '🎙️');
   });
 
   hubConnection.onreconnecting(() => {
@@ -2654,19 +2670,19 @@ function pollOtaReboot() {
     if (progressTitle) progressTitle.innerText = `系统正在热重载重启生效... (${countdown}s)`;
     if (countdown <= 0) {
       clearInterval(timer);
-      if (progressHint) progressHint.innerText = '服务已重启，正在重新连接并刷新页面...';
+      if (progressHint) progressHint.innerText = '服务已重启，正在强制穿透缓存刷新页面...';
       // 循环重连探测
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 25; i++) {
         try {
-          const res = await fetch('/api/ota/version');
+          const res = await fetch(`/api/ota/version?_t=${Date.now()}`);
           if (res.ok) {
-            window.location.reload();
+            window.location.href = window.location.origin + window.location.pathname + '?_t=' + Date.now();
             return;
           }
         } catch (e) { }
         await new Promise(r => setTimeout(r, 1000));
       }
-      window.location.reload();
+      window.location.href = window.location.origin + window.location.pathname + '?_t=' + Date.now();
     }
   }, 1000);
 }
@@ -2863,6 +2879,8 @@ async function saveGroupFromForm() {
     if (res.ok && data.success) {
       await loadConfig();
       renderGroupManageList();
+      renderGroupTabs();
+      updateGroupQuickSelectButton();
       cancelGroupForm();
       showToast(`分组【${name}】已成功保存！`, '✓');
     } else {
@@ -2886,11 +2904,678 @@ async function deleteGroup(groupId) {
       }
       await loadConfig();
       renderGroupManageList();
+      renderGroupTabs();
+      updateGroupQuickSelectButton();
       showToast(`分组【${name}】已删除`, '🗑️');
     } else {
       alert('删除分组失败');
     }
   } catch (e) {
     alert(`网络错误: ${e.message}`);
+  }
+}
+
+// ======================== 12. 平板/移动端连接与扫码 ========================
+let mobileQrInstance = null;
+let currentMobileSelectedUrl = '';
+let cachedNetworkInfo = null;
+
+async function openMobileConnectModal() {
+  playSound('click');
+  document.getElementById('mobile-connect-modal').classList.remove('hidden');
+  await loadMobileNetworkInfo();
+}
+
+function closeMobileConnectModal() {
+  document.getElementById('mobile-connect-modal').classList.add('hidden');
+}
+
+async function loadMobileNetworkInfo(forceRefresh = false) {
+  try {
+    if (!cachedNetworkInfo || forceRefresh) {
+      const res = await fetch('/api/system/network');
+      if (res.ok) {
+        cachedNetworkInfo = await res.json();
+      }
+    }
+    
+    if (!cachedNetworkInfo) return;
+
+    const interfaces = cachedNetworkInfo.interfaces || [];
+    const primaryUrl = cachedNetworkInfo.primaryUrl || (interfaces[0]?.webUrl) || `http://${window.location.hostname}:${cachedNetworkInfo.port || 8999}`;
+    
+    // 渲染当前选中的主地址
+    switchMobileConnectUrl(currentMobileSelectedUrl || primaryUrl);
+
+    // 渲染多网卡 IP 切换列表
+    const listEl = document.getElementById('mobile-network-interfaces-list');
+    if (listEl) {
+      listEl.innerHTML = '';
+      if (interfaces.length === 0) {
+        listEl.innerHTML = '<span class="text-[10px] text-slate-400">仅检测到本机回环地址</span>';
+      } else {
+        interfaces.forEach(iface => {
+          const isActive = (currentMobileSelectedUrl || primaryUrl) === iface.webUrl;
+          const row = document.createElement('div');
+          row.className = `flex items-center justify-between p-2 rounded-lg cursor-pointer text-xs transition border ${
+            isActive 
+              ? 'bg-blue-50 border-blue-300 text-blue-900 font-bold shadow-xs' 
+              : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+          }`;
+          row.onclick = () => switchMobileConnectUrl(iface.webUrl);
+          row.innerHTML = `
+            <div class="flex items-center gap-2 truncate">
+              <span class="w-2 h-2 rounded-full ${iface.isPreferred ? 'bg-emerald-500' : 'bg-slate-400'}"></span>
+              <span class="font-mono">${escapeHtml(iface.ip)}</span>
+              <span class="text-[10px] px-1 rounded bg-slate-100 text-slate-500 font-sans truncate">${escapeHtml(iface.interfaceName || iface.description || '局域网')}</span>
+            </div>
+            <span class="text-[10px] ${isActive ? 'text-blue-600 font-bold' : 'text-slate-400'} font-sans flex-shrink-0">
+              ${isActive ? '✓ 当前选定' : '点击切换'}
+            </span>
+          `;
+          listEl.appendChild(row);
+        });
+      }
+    }
+  } catch (e) {
+    console.error('loadMobileNetworkInfo error:', e);
+  }
+}
+
+function switchMobileConnectUrl(url) {
+  currentMobileSelectedUrl = url;
+  const urlEl = document.getElementById('mobile-connect-current-url');
+  if (urlEl) urlEl.innerText = url;
+
+  renderMobileQrCode(url);
+
+  // 高亮对应的网卡条目
+  const listEl = document.getElementById('mobile-network-interfaces-list');
+  if (listEl && cachedNetworkInfo?.interfaces) {
+    Array.from(listEl.children).forEach((child, index) => {
+      const iface = cachedNetworkInfo.interfaces[index];
+      if (iface) {
+        const isActive = iface.webUrl === url;
+        child.className = `flex items-center justify-between p-2 rounded-lg cursor-pointer text-xs transition border ${
+          isActive 
+            ? 'bg-blue-50 border-blue-300 text-blue-900 font-bold shadow-xs' 
+            : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+        }`;
+        const tag = child.querySelector('span:last-child');
+        if (tag) {
+          tag.className = `text-[10px] ${isActive ? 'text-blue-600 font-bold' : 'text-slate-400'} font-sans flex-shrink-0`;
+          tag.innerText = isActive ? '✓ 当前选定' : '点击切换';
+        }
+      }
+    });
+  }
+}
+
+function renderMobileQrCode(url) {
+  const qrContainer = document.getElementById('mobile-qrcode');
+  if (!qrContainer) return;
+  qrContainer.innerHTML = '';
+
+  if (typeof QRCode !== 'undefined') {
+    try {
+      mobileQrInstance = new QRCode(qrContainer, {
+        text: url,
+        width: 180,
+        height: 180,
+        colorDark: '#0f172a',
+        colorLight: '#ffffff',
+        correctLevel: QRCode.CorrectLevel.M
+      });
+    } catch (e) {
+      console.error('QR code generation error:', e);
+      qrContainer.innerHTML = `<span class="text-xs text-rose-500 font-mono break-all">${escapeHtml(url)}</span>`;
+    }
+  } else {
+    qrContainer.innerHTML = `<span class="text-xs text-slate-500 font-mono break-all">${escapeHtml(url)}</span>`;
+  }
+}
+
+function copyMobileConnectUrl() {
+  const url = currentMobileSelectedUrl || document.getElementById('mobile-connect-current-url')?.innerText || '';
+  if (!url) return;
+  navigator.clipboard.writeText(url).then(() => {
+    showToast('已复制平板访问网址到剪贴板！', '📋');
+  }).catch(() => {
+    showToast('复制失败，请手动长按选取', '⚠️');
+  });
+}
+
+
+// =====================================================================
+// 7. 局域网语音广播中心与多游戏房间隔离管理 (LiveKit WebRTC Integration)
+// =====================================================================
+
+let voiceRoomInstance = null;
+let currentVoiceStatus = null;
+let isPttActive = false;
+let currentVoiceTargetGroupId = 'all';
+
+// 打开语音广播中心模态框
+let selectedBrowserMicId = '';
+let browserMicMeterTimer = null;
+let browserMicMeterCtx = null;
+
+function isVirtualBrowserMic(label) {
+  if (!label) return false;
+  const lower = label.toLowerCase();
+  return lower.includes('picostreaming')
+    || lower.includes('pico streaming')
+    || lower.includes('oculus')
+    || lower.includes('virtual desktop')
+    || lower.includes('steam streaming')
+    || lower.includes('vb-audio')
+    || lower.includes('cable output')
+    || lower.includes('voicemeeter');
+}
+
+async function loadBrowserMicrophones() {
+  const select = document.getElementById('voice-mic-select');
+  const tip = document.getElementById('voice-mic-tip');
+  if (!select) return;
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    select.innerHTML = '<option value="">当前页面非安全上下文，无法调用麦克风</option>';
+    if (tip) tip.innerText = '⚠️ 非 localhost/HTTPS 地址无法启用浏览器麦克风，请使用 http://localhost:8999 打开后台';
+    return;
+  }
+
+  try {
+    let devices = await navigator.mediaDevices.enumerateDevices();
+    let audioInputs = devices.filter(d => d.kind === 'audioinput');
+
+    // 若尚未授权导致设备名为空，先请求一次麦克风权限再枚举
+    if (audioInputs.length > 0 && !audioInputs[0].label) {
+      const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      tempStream.getTracks().forEach(t => t.stop());
+      devices = await navigator.mediaDevices.enumerateDevices();
+      audioInputs = devices.filter(d => d.kind === 'audioinput');
+    }
+
+    select.innerHTML = '';
+    if (audioInputs.length === 0) {
+      select.innerHTML = '<option value="">未检测到任何麦克风设备</option>';
+      return;
+    }
+
+    let bestDevice = null;
+    audioInputs.forEach((dev, idx) => {
+      const opt = document.createElement('option');
+      opt.value = dev.deviceId;
+      const isVirt = isVirtualBrowserMic(dev.label);
+      opt.text = (dev.label || `麦克风 ${idx + 1}`) + (isVirt ? ' [虚拟设备]' : '');
+      select.appendChild(opt);
+
+      if (!bestDevice && !isVirt) {
+        bestDevice = dev;
+      }
+    });
+
+    if (selectedBrowserMicId && audioInputs.some(d => d.deviceId === selectedBrowserMicId)) {
+      select.value = selectedBrowserMicId;
+    } else if (bestDevice) {
+      selectedBrowserMicId = bestDevice.deviceId;
+      select.value = bestDevice.deviceId;
+    } else {
+      selectedBrowserMicId = audioInputs[0].deviceId;
+      select.value = audioInputs[0].deviceId;
+    }
+
+    console.log('[Voice] 浏览器已自动选中麦克风:', select.options[select.selectedIndex]?.text);
+  } catch (err) {
+    console.warn('[Voice] 枚举麦克风失败:', err);
+    select.innerHTML = `<option value="">麦克风权限被拒绝 (${err.message})</option>`;
+  }
+}
+
+async function onBrowserMicChanged() {
+  const select = document.getElementById('voice-mic-select');
+  if (!select) return;
+  selectedBrowserMicId = select.value;
+  if (voiceRoomInstance && selectedBrowserMicId) {
+    try {
+      await voiceRoomInstance.switchActiveDevice('audioinput', selectedBrowserMicId);
+      showToast(`已切换麦克风: ${select.options[select.selectedIndex]?.text}`, '🎤');
+    } catch (err) {
+      console.warn('switchActiveDevice failed:', err);
+    }
+  }
+}
+
+async function openVoiceBroadcastModal() {
+  const modal = document.getElementById('voice-broadcast-modal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+
+  // 初始化或刷新目标分组下拉菜单
+  populateVoiceTargetGroups();
+
+  // 检测并自动优选物理麦克风（跳过 PicoStreaming 等虚拟麦）
+  await loadBrowserMicrophones();
+
+  // 刷新语音服务状态与房间拓扑
+  await refreshVoiceStatus();
+
+  // 自动建立连接
+  try {
+    await ensureVoiceRoomConnected();
+  } catch (err) {
+    console.warn('[Voice] 自动连接语音房间失败:', err);
+  }
+}
+
+function closeVoiceBroadcastModal() {
+  const modal = document.getElementById('voice-broadcast-modal');
+  if (modal) modal.classList.add('hidden');
+  // 如果正在对讲，确保停止
+  if (isPttActive) {
+    stopPttBroadcast();
+  }
+}
+
+// 填充目标分组下拉框
+function populateVoiceTargetGroups() {
+  const select = document.getElementById('voice-target-group-select');
+  if (!select) return;
+
+  const currentVal = select.value || 'all';
+  select.innerHTML = '<option value="all">📢 全场所有设备 (跨游戏广播)</option>';
+
+  if (Array.isArray(deviceGroups) && deviceGroups.length > 0) {
+    deviceGroups.forEach(g => {
+      const opt = document.createElement('option');
+      opt.value = g.id;
+      const devCount = Array.isArray(g.deviceIdentifiers) ? g.deviceIdentifiers.length : 0;
+      opt.innerText = `🏷️ ${g.name} (${devCount}台设备 · 独立房间)`;
+      select.appendChild(opt);
+    });
+  }
+
+  select.value = currentVal;
+  onVoiceTargetChanged();
+}
+
+function onVoiceTargetChanged() {
+  const select = document.getElementById('voice-target-group-select');
+  const hint = document.getElementById('voice-target-hint');
+  if (!select || !hint) return;
+
+  currentVoiceTargetGroupId = select.value;
+  if (currentVoiceTargetGroupId === 'all') {
+    hint.className = 'text-[10px] text-purple-700 font-mono font-bold bg-purple-100 px-2 py-0.5 rounded';
+    hint.innerText = '📢 全场所有设备';
+  } else {
+    const matched = (deviceGroups || []).find(g => g.id === currentVoiceTargetGroupId);
+    hint.className = 'text-[10px] text-indigo-700 font-mono font-bold bg-indigo-100 px-2 py-0.5 rounded';
+    hint.innerText = `🏷️ 仅广播至: ${matched?.name || currentVoiceTargetGroupId}`;
+  }
+
+  // 目标变更时若有已有房间连接，优雅断开以便下次连入目标房间
+  if (voiceRoomInstance) {
+    try {
+      voiceRoomInstance.disconnect();
+    } catch (e) { }
+    voiceRoomInstance = null;
+  }
+}
+
+// 刷新语音服务核心状态
+async function refreshVoiceStatus() {
+  const badge = document.getElementById('voice-status-badge');
+  const roomCountSpan = document.getElementById('voice-room-count');
+  const roomListContainer = document.getElementById('voice-room-list');
+
+  try {
+    const res = await fetch(apiUrl('/api/voice/status'));
+    if (!res.ok) throw new Error('无法连接后台语音状态 API');
+    const data = await res.json();
+    currentVoiceStatus = data;
+
+    if (badge) {
+      if (data.isRunning) {
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+        badge.innerText = `🟢 核心运行中 (Port: ${data.port})`;
+      } else {
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-rose-500/20 text-rose-300 border border-rose-500/30';
+        badge.innerText = `🔴 服务离线`;
+      }
+    }
+
+    if (roomCountSpan) {
+      roomCountSpan.innerText = Array.isArray(data.rooms) ? data.rooms.length : 0;
+    }
+
+    if (roomListContainer) {
+      if (Array.isArray(data.rooms) && data.rooms.length > 0) {
+        roomListContainer.innerHTML = '';
+        data.rooms.forEach(r => {
+          const item = document.createElement('div');
+          item.className = 'p-2 rounded-lg bg-slate-50 border border-slate-100 flex items-center justify-between text-xs';
+          item.innerHTML = `
+            <div class="flex items-center gap-2">
+              <span class="w-2 h-2 rounded-full ${data.isRunning ? 'bg-emerald-500' : 'bg-slate-300'}"></span>
+              <span class="font-bold text-slate-800">${escapeHtml(r.groupName)}</span>
+              <span class="text-[10px] text-slate-400 font-mono">(${escapeHtml(r.roomName)})</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-purple-50 text-purple-700 font-bold border border-purple-100">
+                ${r.participantCount} 台分配
+              </span>
+            </div>
+          `;
+          roomListContainer.appendChild(item);
+        });
+      } else {
+        roomListContainer.innerHTML = '<div class="text-[11px] text-slate-400 text-center py-2">暂无活跃房间</div>';
+      }
+    }
+  } catch (err) {
+    console.error('refreshVoiceStatus error:', err);
+    if (badge) {
+      badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-rose-500/20 text-rose-300 border border-rose-500/30';
+      badge.innerText = `🔴 连接异常`;
+    }
+  }
+}
+
+// 确保 LiveKit Room 实例已连接
+async function ensureVoiceRoomConnected() {
+  if (voiceRoomInstance && voiceRoomInstance.state === 'connected') {
+    return voiceRoomInstance;
+  }
+
+  const tip = document.getElementById('voice-mic-tip');
+  if (tip) tip.innerText = '正在握手并连接局域网语音房间...';
+
+  // 1. 获取 Token
+  const targetGroup = currentVoiceTargetGroupId === 'all' ? '' : currentVoiceTargetGroupId;
+  const tokenUrl = apiUrl(`/api/voice/token?role=admin&groupId=${encodeURIComponent(targetGroup)}`);
+  const res = await fetch(tokenUrl);
+  if (!res.ok) throw new Error('获取语音管理员凭证失败');
+  const tokenData = await res.json();
+
+  if (!tokenData.success) throw new Error(tokenData.message || '获取凭证失败');
+
+  // 2. 检查 LiveKit Client SDK 是否就绪
+  const LiveKit = window.LivekitClient || window.LiveKit;
+  if (!LiveKit || !LiveKit.Room) {
+    throw new Error('未加载到 livekit-client.umd.min.js，请检查本地静态库');
+  }
+
+  // 3. 建立连接
+  const audioDefaults = {
+    autoGainControl: true,
+    echoCancellation: true,
+    noiseSuppression: true,
+  };
+  if (selectedBrowserMicId) {
+    audioDefaults.deviceId = { exact: selectedBrowserMicId };
+  }
+
+  const room = new LiveKit.Room({
+    adaptiveStream: true,
+    dynacast: true,
+    audioCaptureDefaults: audioDefaults
+  });
+
+  // 监听头显端音频流状态（仅更新 UI 反馈，不在后台网页端播放音频）
+  room.on(LiveKit.RoomEvent.TrackSubscribed, (track, publication, participant) => {
+    if (track.kind === 'audio' || (LiveKit.Track && track.kind === LiveKit.Track.Kind.Audio)) {
+      console.log('★ [Voice] 检测到头显音频流上线:', participant.identity);
+      if (tip) tip.innerText = `🎙️ [已接入对讲]: ${participant.identity}`;
+    }
+  });
+
+  room.on(LiveKit.RoomEvent.TrackUnsubscribed, (track, publication, participant) => {
+    console.log('[Voice] 头显音频流已离开:', participant.identity);
+  });
+
+  // 监听说话状态
+  room.on(LiveKit.RoomEvent.ActiveSpeakersChanged, (speakers) => {
+    if (speakers && speakers.length > 0) {
+      const activeNames = speakers.map(s => s.identity).join(', ');
+      if (tip && !isPttActive) tip.innerText = `🎙️ [正在发言]: ${activeNames}`;
+    } else if (tip && !isPttActive) {
+      tip.innerText = `对讲就绪 · 当前频道: ${tokenData.roomName}`;
+    }
+  });
+
+  await room.connect(tokenData.serverUrl, tokenData.token);
+  // 管理员初次加入默认静音，按住 PTT 时才推流
+  await room.localParticipant.setMicrophoneEnabled(false);
+
+  voiceRoomInstance = room;
+  if (tip) tip.innerText = `已连入语音房间: ${tokenData.roomName} (就绪 · 正在监听对讲)`;
+  return room;
+}
+
+function startBrowserMicMeter(room) {
+  stopBrowserMicMeter();
+  try {
+    const pubs = Array.from(room.localParticipant.audioTrackPublications.values());
+    const mediaTrack = pubs[0]?.track?.mediaStreamTrack;
+    if (!mediaTrack) return;
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    browserMicMeterCtx = new AudioCtx();
+    const stream = new MediaStream([mediaTrack]);
+    const src = browserMicMeterCtx.createMediaStreamSource(stream);
+    const analyser = browserMicMeterCtx.createAnalyser();
+    analyser.fftSize = 256;
+    src.connect(analyser);
+
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    const bar = document.getElementById('voice-mic-level-bar');
+    browserMicMeterTimer = setInterval(() => {
+      if (!bar || !isPttActive) return;
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) {
+        const v = (data[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / data.length);
+      const pct = Math.min(100, Math.round(rms * 350));
+      bar.style.width = `${pct}%`;
+    }, 60);
+  } catch (e) { }
+}
+
+function stopBrowserMicMeter() {
+  if (browserMicMeterTimer) {
+    clearInterval(browserMicMeterTimer);
+    browserMicMeterTimer = null;
+  }
+  if (browserMicMeterCtx) {
+    try { browserMicMeterCtx.close(); } catch (e) { }
+    browserMicMeterCtx = null;
+  }
+  const bar = document.getElementById('voice-mic-level-bar');
+  if (bar) bar.style.width = '0%';
+}
+
+// PTT：按下长按喊话
+async function startPttBroadcast(e) {
+  if (e) {
+    if (e.type === 'touchstart') e.preventDefault();
+  }
+  if (isPttActive) return;
+  isPttActive = true;
+
+  const btn = document.getElementById('btn-ptt-talk');
+  const icon = document.getElementById('btn-ptt-icon');
+  const text = document.getElementById('btn-ptt-text');
+  const ind = document.getElementById('voice-live-indicator');
+  const tip = document.getElementById('voice-mic-tip');
+
+  if (btn) {
+    btn.className = 'w-48 h-20 rounded-2xl bg-gradient-to-r from-rose-600 to-red-600 active:scale-95 transition-all shadow-xl shadow-rose-600/50 flex flex-col items-center justify-center gap-1 select-none cursor-pointer border border-rose-300 animate-pulse';
+  }
+  if (icon) icon.innerText = '🔴';
+  if (text) text.innerText = '正在实时喊话广播...';
+  if (ind) ind.className = 'w-2 h-2 rounded-full bg-rose-500 animate-ping';
+  if (tip) tip.innerText = '🎙️ 麦克风已开启，全场/选定组正在收听中...';
+
+  try {
+    const room = await ensureVoiceRoomConnected();
+    const opts = selectedBrowserMicId ? { deviceId: { exact: selectedBrowserMicId } } : undefined;
+    await room.localParticipant.setMicrophoneEnabled(true, opts);
+    startBrowserMicMeter(room);
+  } catch (err) {
+    console.error('startPttBroadcast error:', err);
+    showToast(`喊话开启失败: ${err.message}`, '⚠️');
+    stopPttBroadcast();
+  }
+}
+
+// PTT：松开停止喊话
+async function stopPttBroadcast(e) {
+  if (e && e.type === 'touchend') e.preventDefault();
+  if (!isPttActive) return;
+  isPttActive = false;
+  stopBrowserMicMeter();
+
+  const btn = document.getElementById('btn-ptt-talk');
+  const icon = document.getElementById('btn-ptt-icon');
+  const text = document.getElementById('btn-ptt-text');
+  const ind = document.getElementById('voice-live-indicator');
+  const tip = document.getElementById('voice-mic-tip');
+
+  if (btn) {
+    btn.className = 'w-48 h-20 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 active:scale-95 transition-all shadow-xl shadow-purple-600/30 flex flex-col items-center justify-center gap-1 select-none cursor-pointer border border-purple-400/30';
+  }
+  if (icon) icon.innerText = '🎙️';
+  if (text) text.innerText = '按住喊话广播';
+  if (ind) ind.className = 'w-2 h-2 rounded-full bg-slate-500';
+  if (tip) tip.innerText = '对讲已静音 (松开即停)';
+
+  if (voiceRoomInstance) {
+    try {
+      await voiceRoomInstance.localParticipant.setMicrophoneEnabled(false);
+    } catch (e) { }
+  }
+}
+
+// 将文本通过服务端 TTS 合成 WAV 并推流到当前 LiveKit 语音房间播报
+async function broadcastTtsToVoiceRoom(message) {
+  const tip = document.getElementById('voice-mic-tip');
+  try {
+    if (tip) tip.innerText = `🔊 正在合成并播报语音: "${message.slice(0, 18)}..."`;
+
+    const ttsRes = await fetch(apiUrl(`/api/voice/tts?text=${encodeURIComponent(message)}`));
+    if (!ttsRes.ok) {
+      throw new Error(`TTS 合成接口返回 ${ttsRes.status}`);
+    }
+    const wavBuf = await ttsRes.arrayBuffer();
+
+    const room = await ensureVoiceRoomConnected();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const audioCtx = new AudioCtx();
+    if (audioCtx.state === 'suspended') {
+      await audioCtx.resume();
+    }
+
+    const decoded = await audioCtx.decodeAudioData(wavBuf);
+    const source = audioCtx.createBufferSource();
+    source.buffer = decoded;
+
+    const dest = audioCtx.createMediaStreamDestination();
+    source.connect(dest);
+
+    const mediaTrack = dest.stream.getAudioTracks()[0];
+    const LiveKit = window.LivekitClient || window.LiveKit;
+    const pub = await room.localParticipant.publishTrack(mediaTrack, {
+      name: 'admin_tts_alert',
+      source: LiveKit?.Track?.Source?.Microphone || 'microphone'
+    });
+
+    await new Promise((resolve) => {
+      source.onended = resolve;
+      source.start(0);
+    });
+
+    try {
+      await room.localParticipant.unpublishTrack(mediaTrack);
+    } catch (e) { }
+    try {
+      mediaTrack.stop();
+      await audioCtx.close();
+    } catch (e) { }
+
+    if (tip) tip.innerText = `✅ 语音广播播报完毕`;
+  } catch (err) {
+    console.error('broadcastTtsToVoiceRoom error:', err);
+    if (tip) tip.innerText = `⚠️ 语音播报失败: ${err.message}`;
+  }
+}
+
+// 发送快捷预设语音提醒
+async function sendQuickAlert(message, type) {
+  const targetGroup = currentVoiceTargetGroupId === 'all' ? null : currentVoiceTargetGroupId;
+  const targetLabel = currentVoiceTargetGroupId === 'all' ? '全场所有设备' : '当前所选组';
+
+  try {
+    const res = await fetch(apiUrl('/api/voice/broadcast-alert'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetGroupId: targetGroup,
+        message: message,
+        type: type || 'alert'
+      })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`正在向 [${targetLabel}] 语音播报提醒！`, '📢');
+      // 同步合成语音并推送到 LiveKit 房间
+      broadcastTtsToVoiceRoom(message);
+    } else {
+      showToast(`下发失败: ${data.message || '未知错误'}`, '❌');
+    }
+  } catch (err) {
+    console.error('sendQuickAlert error:', err);
+    showToast('网络请求失败，请检查服务连接', '❌');
+  }
+}
+
+// 发送自定义文本提醒
+function sendCustomAlert() {
+  const input = document.getElementById('voice-custom-alert-input');
+  if (!input) return;
+  const msg = input.value.trim();
+  if (!msg) {
+    showToast('请输入广播内容', '⚠️');
+    return;
+  }
+  sendQuickAlert(msg, 'custom');
+  input.value = '';
+}
+
+// 重启语音核心
+async function restartVoiceCore() {
+  if (!confirm('确定要重启 LiveKit 语音核心引擎吗？当前进行的通话将会瞬间重连。')) return;
+
+  if (voiceRoomInstance) {
+    try { voiceRoomInstance.disconnect(); } catch (e) { }
+    voiceRoomInstance = null;
+  }
+
+  showToast('正在重启语音服务...', '🔄');
+  try {
+    const res = await fetch(apiUrl('/api/voice/restart'), { method: 'POST' });
+    const data = await res.json();
+    if (data.success) {
+      showToast('语音服务核心重启成功！', '✓');
+      await refreshVoiceStatus();
+    } else {
+      showToast('重启失败，请查看后台控制台日志', '❌');
+    }
+  } catch (err) {
+    console.error('restartVoiceCore error:', err);
+    showToast('重启请求异常', '❌');
   }
 }

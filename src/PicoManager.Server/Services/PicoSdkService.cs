@@ -25,6 +25,7 @@ namespace PicoManager.Server.Services
         private Task? _keepAliveTask;
         private volatile bool _isSdkInitialized = false;
         private volatile bool _isServerConnected = false;
+        private volatile bool _nativeInitCalled = false;
 
         public PicoSdkService(
             ILogger<PicoSdkService> logger,
@@ -109,21 +110,28 @@ namespace PicoManager.Server.Services
             await _initLock.WaitAsync();
             try
             {
-                _logger.LogInformation("[PICO SDK] 正在尝试连接官方企业套件 (127.0.0.1:60061)...");
-                // 仅当此前已经成功 Init 过时才允许 Deinit，严禁在未初始化时盲目调用 Deinit 触发底层 C++ 空指针奔溃 (0xC0000005)
-                if (_isSdkInitialized)
+                _logger.LogInformation("[PICO SDK] 正在安全连接官方企业套件 (127.0.0.1:60061)...");
+                // 仅当此前调用过 Init 时，重连前必须先安全执行 Deinit 释放底层的 gRPC 线程与套接字，防止重复初始化导致 C++ ucrtbase.dll 快速失败 (0xC0000409)
+                if (_nativeInitCalled)
                 {
                     try
                     {
+                        _logger.LogInformation("[PICO SDK] 正在安全反初始化前序 SDK 实例 (Deinit)...");
                         PXREAOpenApi.Deinit();
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        _logger.LogDebug("[PICO SDK] Deinit 警告: {Message}", ex.Message);
+                    }
+                    _nativeInitCalled = false;
                     _isSdkInitialized = false;
+                    await Task.Delay(600); // 留出充足时间让非托管线程彻底释放
                 }
 
                 int ret = PXREAOpenApi.Init(IntPtr.Zero, _callbackDelegate, (uint)PXREAClientCallbackType.PXREAFullMask);
                 if (ret == 0)
                 {
+                    _nativeInitCalled = true;
                     _isSdkInitialized = true;
                     _isServerConnected = true;
                     _deviceManager.SetSdkActive(true);
@@ -378,11 +386,17 @@ namespace PicoManager.Server.Services
                         break;
 
                     case PXREAClientCallbackType.PXREADeviceScreenMonitor:
-                    case PXREAClientCallbackType.PXREADeviceMonitor:
                     case PXREAClientCallbackType.PXREADeviceStreamMonitor:
                         if (userData != IntPtr.Zero)
                         {
-                            _screenMonitorService.HandleRawFramePointer(userData, type == PXREAClientCallbackType.PXREADeviceMonitor);
+                            _screenMonitorService.HandleRawFramePointer(userData, false);
+                        }
+                        break;
+
+                    case PXREAClientCallbackType.PXREADeviceMonitor:
+                        if (userData != IntPtr.Zero)
+                        {
+                            _screenMonitorService.HandleRawFramePointer(userData, true);
                         }
                         break;
 
@@ -464,7 +478,7 @@ namespace PicoManager.Server.Services
         {
             _cts?.Cancel();
 
-            if (_isSdkInitialized)
+            if (_nativeInitCalled)
             {
                 try
                 {
@@ -475,6 +489,8 @@ namespace PicoManager.Server.Services
                 {
                     _logger.LogWarning(ex, "Deinit SDK 异常");
                 }
+                _nativeInitCalled = false;
+                _isSdkInitialized = false;
             }
 
             return Task.CompletedTask;

@@ -89,31 +89,108 @@ namespace PicoManager.Server.Services
                 if (isLegacy)
                 {
                     var blob = Marshal.PtrToStructure<PXREAFrameBlob>(userData);
-                    EnqueueBlob(blob.devID, blob.addr, blob.width, blob.height, blob.bytesPerLine, blob.pixFormat);
+                    HandleLegacyFrame(blob);
                 }
                 else
                 {
                     var multi = Marshal.PtrToStructure<PXREAFrameBlobMultiplyMonitor>(userData);
-                    if (multi.width > 0 && multi.width <= 4096 && multi.height > 0 && multi.height <= 4096)
-                    {
-                        EnqueueBlob(multi.devID, multi.addr, multi.width, multi.height, multi.bytesPerLine, multi.pixFormat);
-                    }
-                    else
-                    {
-                        var blob = Marshal.PtrToStructure<PXREAFrameBlob>(userData);
-                        EnqueueBlob(blob.devID, blob.addr, blob.width, blob.height, blob.bytesPerLine, blob.pixFormat);
-                    }
+                    HandleMultiplyMonitorFrame(multi);
                 }
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[ScreenMonitorService] 快速分发原始帧异常: {ex.Message}");
+                Console.WriteLine($"[ScreenMonitorService] 原始帧指针转换异常: {ex.Message}");
             }
         }
 
-        public void HandleRawFrame(PXREAFrameBlobMultiplyMonitor frame)
+        public void HandleMultiplyMonitorFrame(PXREAFrameBlobMultiplyMonitor frame)
         {
-            EnqueueBlob(frame.devID, frame.addr, frame.width, frame.height, frame.bytesPerLine, frame.pixFormat);
+            try
+            {
+                if (frame.addr == IntPtr.Zero || frame.size == 0 || frame.size > 32 * 1024 * 1024)
+                    return;
+                if (string.IsNullOrEmpty(frame.devID))
+                    return;
+
+                string cleanDevId = frame.devID.Trim('\0', ' ', '\r', '\n');
+                if (string.IsNullOrEmpty(cleanDevId) || frame.width == 0 || frame.height == 0 || frame.width > 4096 || frame.height > 4096)
+                    return;
+
+                var st = GetStreamStatus(cleanDevId);
+                st.Phase = StreamPhase.Streaming;
+                st.FirstFrameTime ??= DateTime.Now;
+                st.LastFrameTime = DateTime.Now;
+                st.TotalFrames++;
+                st.LastWidth = frame.width;
+                st.LastHeight = frame.height;
+                st.PixFormat = frame.pixFormat;
+                st.DiagnosticMessage = $"● 正在推流 ({frame.width}x{frame.height}, {(frame.pixFormat == 4 ? "BGRA" : "YUV420P")})";
+
+                if (_firstFrameLogged.TryAdd(cleanDevId, true))
+                {
+                    Console.WriteLine($"[ScreenMonitorService] ★ 成功接收到头显推流首帧! SN={cleanDevId}, 分辨率={frame.width}x{frame.height}, 格式={frame.pixFormat}, 字节={frame.size}");
+                }
+
+                // 严格遵循 PICO 官方 SDK 规范：按底层 C++ 实际提供的 frame.size 安全拷贝
+                byte[] buffer = new byte[frame.size];
+                Marshal.Copy(frame.addr, buffer, 0, (int)frame.size);
+
+                _frameChannel.Writer.TryWrite(new RawFrameData
+                {
+                    DevId = cleanDevId,
+                    Data = buffer,
+                    Width = frame.width,
+                    Height = frame.height,
+                    BytesPerLine = frame.bytesPerLine,
+                    PixFormat = frame.pixFormat
+                });
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[ScreenMonitorService] 处理监控帧异常: {ex.Message}");
+            }
+        }
+
+        public void HandleLegacyFrame(PXREAFrameBlob frame)
+        {
+            try
+            {
+                if (frame.addr == IntPtr.Zero || frame.size == 0 || frame.size > 32 * 1024 * 1024)
+                    return;
+                if (string.IsNullOrEmpty(frame.devID))
+                    return;
+
+                string cleanDevId = frame.devID.Trim('\0', ' ', '\r', '\n');
+                if (string.IsNullOrEmpty(cleanDevId) || frame.width == 0 || frame.height == 0 || frame.width > 4096 || frame.height > 4096)
+                    return;
+
+                var st = GetStreamStatus(cleanDevId);
+                st.Phase = StreamPhase.Streaming;
+                st.FirstFrameTime ??= DateTime.Now;
+                st.LastFrameTime = DateTime.Now;
+                st.TotalFrames++;
+                st.LastWidth = frame.width;
+                st.LastHeight = frame.height;
+                st.PixFormat = frame.pixFormat;
+                st.DiagnosticMessage = $"● 正在推流 ({frame.width}x{frame.height}, {(frame.pixFormat == 4 ? "BGRA" : "YUV420P")})";
+
+                byte[] buffer = new byte[frame.size];
+                Marshal.Copy(frame.addr, buffer, 0, (int)frame.size);
+
+                _frameChannel.Writer.TryWrite(new RawFrameData
+                {
+                    DevId = cleanDevId,
+                    Data = buffer,
+                    Width = frame.width,
+                    Height = frame.height,
+                    BytesPerLine = frame.bytesPerLine,
+                    PixFormat = frame.pixFormat
+                });
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[ScreenMonitorService] 处理传统监控帧异常: {ex.Message}");
+            }
         }
 
         public DeviceStreamStatus GetStreamStatus(string sn)
@@ -142,56 +219,6 @@ namespace PicoManager.Server.Services
             st.IsRequested = false;
             st.Phase = StreamPhase.Standby;
             st.DiagnosticMessage = "省流待命中 (已手动停止拉流)";
-        }
-
-        public void EnqueueBlob(string devID, IntPtr addr, uint width, uint height, uint bytesPerLine, int pixFormat)
-        {
-            if (string.IsNullOrEmpty(devID)) return;
-            string cleanDevId = devID.Trim('\0', ' ', '\r', '\n');
-            if (string.IsNullOrEmpty(cleanDevId) || addr == IntPtr.Zero || width == 0 || height == 0 || width > 4096 || height > 4096)
-                return;
-
-            int dataSize;
-            if (pixFormat == 4) // BGRA
-            {
-                dataSize = (int)(bytesPerLine > 0 ? bytesPerLine * height : width * height * 4);
-            }
-            else // Format 13/18 = YUV420P
-            {
-                dataSize = (int)(width * height * 3 / 2);
-            }
-
-            if (dataSize <= 0 || dataSize > 32 * 1024 * 1024)
-                return;
-
-            var st = GetStreamStatus(cleanDevId);
-            st.Phase = StreamPhase.Streaming;
-            st.FirstFrameTime ??= DateTime.Now;
-            st.LastFrameTime = DateTime.Now;
-            st.TotalFrames++;
-            st.LastWidth = width;
-            st.LastHeight = height;
-            st.PixFormat = pixFormat;
-            st.DiagnosticMessage = $"● 正在推流 ({width}x{height}, {(pixFormat == 4 ? "BGRA" : "YUV420P")})";
-
-            if (_firstFrameLogged.TryAdd(cleanDevId, true))
-            {
-                Console.WriteLine($"[ScreenMonitorService] ★ 成功接收到头显推流首帧! SN={cleanDevId}, 分辨率={width}x{height}, 格式={pixFormat}, 字节={dataSize}");
-            }
-
-            // 极速内存拷贝（耗时 < 0.2ms），迅速解放 PICO C++ 回调线程
-            byte[] buffer = new byte[dataSize];
-            Marshal.Copy(addr, buffer, 0, dataSize);
-
-            _frameChannel.Writer.TryWrite(new RawFrameData
-            {
-                DevId = cleanDevId,
-                Data = buffer,
-                Width = width,
-                Height = height,
-                BytesPerLine = bytesPerLine,
-                PixFormat = pixFormat
-            });
         }
 
         private readonly ConcurrentDictionary<string, long> _lastFrameTimestamp = new();

@@ -1,0 +1,27 @@
+# LiveKit 局域网离线私有化服务器配置
+# 适用于多游戏并行大空间场馆（多房间隔离、高并发实时低延迟通话）
+
+port: 7880
+bind_addresses:
+  - ""
+
+# 内网认证 Key-Secret 对
+keys:
+  devkey: secret
+
+# 局域网 WebRTC 端口配置
+rtc:
+  port_range_start: 50000
+  port_range_end: 60000
+  tcp_port: 7881
+  use_external_ip: false
+
+# 音频与房间默认配置
+room:
+  empty_timeout: 300
+  departure_timeout: 20
+  max_participants: 128
+
+# 日志输出等级
+logging:
+  level: info

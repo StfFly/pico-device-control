@@ -121,6 +121,21 @@ namespace PicoManager.Server.Services
                     return CreateAck(false, deviceDesc, action, "缺少 action 动作字段 (如 start / stop)");
                 }
 
+                // 局域网语音播控后台自动发现握手
+                if (action == "voice_discover" || action == "discover")
+                {
+                    int webPort = _configService.CurrentConfig.WebPort > 0 ? _configService.CurrentConfig.WebPort : 8999;
+                    string lanIp = ResolveBestLanIp(remoteEndPoint?.Address);
+                    _logger.LogInformation("[UDP Service] 响应局域网自动发现请求 ({Remote}) -> {Ip}:{Port}", remoteEndPoint, lanIp, webPort);
+                    return JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        action = "voice_discover_ack",
+                        ip = lanIp,
+                        port = webPort
+                    });
+                }
+
                 // 智能匹配待操作设备集群
                 List<PicoDevice> targets = new();
                 if (devList.Count == 0 || devList.Any(d => d.Equals("all", StringComparison.OrdinalIgnoreCase)))
@@ -346,6 +361,51 @@ namespace PicoManager.Server.Services
                 }
             }
             return string.Empty;
+        }
+
+        private static string ResolveBestLanIp(IPAddress? clientAddr)
+        {
+            var candidates = new List<IPAddress>();
+            try
+            {
+                foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    string desc = (ni.Name + " " + ni.Description).ToLowerInvariant();
+                    if (desc.Contains("clash") || desc.Contains("mihomo") || desc.Contains("wintun") || desc.Contains("meta") || desc.Contains("vmware") || desc.Contains("virtualbox"))
+                        continue;
+
+                    foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        byte[] b = ua.Address.GetAddressBytes();
+                        // 跳过 198.18.x.x TUN 虚拟地址与 169.254 APIPA
+                        if (b[0] == 198 && b[1] == 18) continue;
+                        if (b[0] == 169 && b[1] == 254) continue;
+                        candidates.Add(ua.Address);
+                    }
+                }
+            }
+            catch { }
+
+            if (clientAddr != null && clientAddr.AddressFamily == AddressFamily.InterNetwork)
+            {
+                byte[] cb = clientAddr.GetAddressBytes();
+                var sameSubnet = candidates.FirstOrDefault(ip =>
+                {
+                    byte[] ib = ip.GetAddressBytes();
+                    return ib[0] == cb[0] && ib[1] == cb[1] && ib[2] == cb[2];
+                });
+                if (sameSubnet != null) return sameSubnet.ToString();
+            }
+
+            var priv = candidates.FirstOrDefault(ip =>
+            {
+                byte[] b = ip.GetAddressBytes();
+                return b[0] == 192 || b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31);
+            });
+            return (priv ?? candidates.FirstOrDefault() ?? IPAddress.Loopback).ToString();
         }
 
         private static string CreateAck(bool success, string deviceNo, string action, string message, int matchedCount = 0, string packageName = "")

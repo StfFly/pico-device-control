@@ -93,18 +93,18 @@ namespace PicoManager.Server.Native
         public int pixFormat; // 18: Format_YUV420P, 4: Format_BGRA8888
     }
 
-    [StructLayout(LayoutKind.Sequential, Pack = 8, CharSet = CharSet.Ansi)]
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
     public struct PXREAFrameBlobMultiplyMonitor
     {
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
         public string devID;
-        public int isScreen;
+        public int isScreen; // 0 for stream, 1 for screen
         public IntPtr addr;
         public uint size;
         public uint width;
         public uint height;
         public uint bytesPerLine;
-        public int pixFormat; // 13: YUV420P, 4: BGRA8888
+        public int pixFormat; // 18 / 13: YUV420P, 4: Format_BGRA8888
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]

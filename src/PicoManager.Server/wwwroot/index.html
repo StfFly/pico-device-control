@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <title>PICO VR 场馆运营管理工作台</title>
   <script src="/lib/tailwind.js"></script>
   <script src="/lib/signalr.min.js"></script>
@@ -62,7 +65,13 @@
       </div>
 
       <!-- 顶部快捷管理入口 -->
-      <button onclick="openAdbModal()" class="px-2.5 sm:px-3 py-1 sm:py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1 transition shadow-sm ml-0.5" title="无线 ADB 局域网扫描与设备控制">
+      <button onclick="openVoiceBroadcastModal()" class="px-2.5 sm:px-3 py-1 sm:py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1 transition shadow-sm" title="局域网语音对讲与全场/多游戏分区广播">
+        <span>🎙️</span> 语音中心
+      </button>
+      <button onclick="openMobileConnectModal()" class="px-2.5 sm:px-3 py-1 sm:py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold flex items-center gap-1 transition shadow-xs" title="查看平板与手机端访问地址及二维码">
+        <span>📱</span> 平板/手机连接
+      </button>
+      <button onclick="openAdbModal()" class="px-2.5 sm:px-3 py-1 sm:py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1 transition shadow-sm" title="无线 ADB 局域网扫描与设备控制">
         <span>⚡</span> 无线 ADB
       </button>
       <button onclick="openOtaModal()" class="px-2.5 sm:px-3 py-1 sm:py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1 transition shadow-sm" title="远程 OTA 在线升级与热更新">
@@ -170,6 +179,10 @@
 
             <button onclick="batchAction('stop')" class="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5">
               ⏹ 批量关闭游戏
+            </button>
+
+            <button onclick="openVoiceBroadcastModal()" class="px-3.5 py-2.5 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs" title="对玩家进行实时语音喊话与分区提醒">
+              🎙️ 语音广播
             </button>
 
             <span class="text-slate-300">|</span>
@@ -1200,6 +1213,71 @@
     </div>
   </div>
 
+  <!-- ======================== 平板/移动端连接与扫码弹窗 ======================== -->
+  <div id="mobile-connect-modal" class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm hidden flex items-center justify-center p-3 sm:p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200 animate-fadeIn flex flex-col">
+      <!-- 头部 -->
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+        <div class="flex items-center gap-2.5">
+          <span class="w-8 h-8 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center font-bold text-sm shadow-xs">📱</span>
+          <div>
+            <h3 class="font-bold text-slate-800 text-sm">平板 / 手机端连接工作台</h3>
+            <p class="text-[11px] text-slate-400">使用 iPad、安卓平板或手机扫码快速接管控制</p>
+          </div>
+        </div>
+        <button onclick="closeMobileConnectModal()" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- 内容区 -->
+      <div class="p-6 flex flex-col items-center text-center space-y-4">
+        <!-- 二维码容器 (白色衬底，高对比度) -->
+        <div class="p-3 bg-white border-2 border-slate-200 rounded-2xl shadow-sm flex items-center justify-center">
+          <div id="mobile-qrcode" class="w-[180px] h-[180px] flex items-center justify-center"></div>
+        </div>
+        <p class="text-xs text-slate-500 font-medium">使用平板 / 手机自带相机或浏览器扫码直接进入</p>
+
+        <!-- 主访问网址展示与一键复制 -->
+        <div class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-2">
+          <div class="text-left min-w-0 flex-1">
+            <span class="text-[10px] text-slate-400 block font-sans">当前选定访问网址:</span>
+            <span id="mobile-connect-current-url" class="font-mono font-bold text-blue-600 text-xs sm:text-sm truncate select-all block">http://127.0.0.1:8999</span>
+          </div>
+          <button onclick="copyMobileConnectUrl()" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold rounded-lg text-xs transition shadow-sm flex items-center gap-1 flex-shrink-0">
+            <span>📋</span> 复制
+          </button>
+        </div>
+
+        <!-- 多网卡/多 IP 备选列表 -->
+        <div id="mobile-network-interfaces-box" class="w-full text-left space-y-1.5 pt-1">
+          <div class="flex items-center justify-between text-[11px] text-slate-500">
+            <span class="font-bold">本机局域网 IP (点击切换对应二维码):</span>
+            <button onclick="loadMobileNetworkInfo(true)" class="text-blue-600 hover:underline">刷新</button>
+          </div>
+          <div id="mobile-network-interfaces-list" class="space-y-1 max-h-32 overflow-y-auto">
+            <!-- 动态填充各网卡 IP -->
+          </div>
+        </div>
+
+        <!-- 门店网络提示 -->
+        <div class="w-full p-2.5 bg-amber-50/80 border border-amber-200/80 rounded-xl text-left text-[11px] text-amber-800 space-y-1">
+          <p class="font-bold flex items-center gap-1"><span>💡</span> 无法打开网页的排查提示：</p>
+          <ul class="list-disc list-inside space-y-0.5 text-[10px] text-amber-700">
+            <li>确保平板与控制电脑连在<b>同一个店内 Wi-Fi 路由器</b>下（建议 5GHz）</li>
+            <li>若路由器开启了“AP 隔离”，平板将无法访问电脑，需进入路由器管理页关闭 AP 隔离</li>
+            <li>若遇阻断，请确保 Windows 防火墙已允许本服务或放行 8999 端口入站</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- 底部关闭按钮 -->
+      <div class="px-5 py-3 border-t border-slate-100 bg-slate-50 flex justify-end">
+        <button onclick="closeMobileConnectModal()" class="px-4 py-1.5 bg-slate-800 text-white rounded-lg font-semibold hover:bg-slate-700 text-xs">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 视频流链路与 PICO 官方套件一键诊断弹窗 -->
   <div id="suite-diag-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 hidden">
     <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-100 overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-200">
@@ -1292,12 +1370,184 @@
     </div>
   </div>
 
+  <!-- 局域网语音广播与多游戏房间对讲控制中心弹窗 -->
+  <div id="voice-broadcast-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4 hidden">
+    <div class="bg-white rounded-2xl max-w-xl w-full shadow-2xl border border-slate-100 overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-200 max-h-[92vh]">
+      <!-- 头部 -->
+      <div class="px-5 py-3.5 bg-gradient-to-r from-purple-900 via-indigo-900 to-slate-900 text-white flex items-center justify-between">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-purple-500/20 border border-purple-400/30 flex items-center justify-center text-lg">
+            🎙️
+          </div>
+          <div>
+            <h3 class="font-bold text-sm tracking-wide flex items-center gap-2">
+              局域网语音广播与对讲中心
+              <span id="voice-status-badge" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                🟢 运行中: 7880
+              </span>
+            </h3>
+            <p class="text-[11px] text-purple-200/80 mt-0.5">支持全场喊话、多套游戏独立房间隔离与头显实时互通</p>
+          </div>
+        </div>
+        <button onclick="closeVoiceBroadcastModal()" class="text-white/60 hover:text-white text-lg w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center transition">
+          ✕
+        </button>
+      </div>
+
+      <!-- 核心内容滚动区 -->
+      <div class="p-5 space-y-4 overflow-y-auto text-xs">
+        
+        <!-- 1. 广播目标选择 (多游戏房间隔离核心交互) -->
+        <div class="p-3.5 rounded-xl bg-purple-50/60 border border-purple-100 flex flex-col gap-2">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-slate-800 flex items-center gap-1.5">
+              <span>🎯</span> 广播喊话目标分区 / 游戏：
+            </span>
+            <span id="voice-target-hint" class="text-[10px] text-purple-700 font-mono font-bold bg-purple-100 px-2 py-0.5 rounded">
+              📢 全场所有设备
+            </span>
+          </div>
+          <div class="flex items-center gap-2">
+            <select id="voice-target-group-select" onchange="onVoiceTargetChanged()" class="flex-1 bg-white border border-purple-200 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-500">
+              <option value="all">📢 全场所有设备 (跨游戏广播)</option>
+            </select>
+            <button onclick="refreshVoiceStatus()" class="px-2.5 py-2 bg-purple-100 hover:bg-purple-200 text-purple-800 rounded-lg text-xs font-semibold transition" title="刷新语音服务状态">
+              🔄 刷新
+            </button>
+          </div>
+          <p class="text-[10px] text-slate-500 leading-normal">
+            💡 <b>多游戏隔离</b>：选择指定组时仅向该组游戏房间广播；各组玩家在组内互相对讲，声音彼此隔离不串线。
+          </p>
+        </div>
+
+        <!-- 2. 实时按住喊话 (PTT 模式) -->
+        <div class="p-4 rounded-xl bg-slate-900 text-white flex flex-col items-center justify-center gap-3 text-center shadow-inner relative overflow-hidden">
+          <div class="flex items-center gap-2">
+            <span class="text-xs text-slate-400 font-medium">管理员实时喊话通道</span>
+            <span id="voice-live-indicator" class="w-2 h-2 rounded-full bg-slate-500"></span>
+          </div>
+
+          <!-- 麦克风设备选择（自动跳过虚拟麦） -->
+          <div class="w-full max-w-sm flex items-center gap-2 text-left">
+            <label for="voice-mic-select" class="text-[11px] text-slate-400 whitespace-nowrap">🎤 麦克风:</label>
+            <select id="voice-mic-select" onchange="onBrowserMicChanged()"
+                    class="flex-1 text-xs bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-slate-200 focus:outline-none focus:border-purple-400">
+              <option value="">正在检测麦克风设备...</option>
+            </select>
+          </div>
+
+          <!-- PTT 大按钮 -->
+          <button id="btn-ptt-talk" 
+                  onmousedown="startPttBroadcast()" 
+                  onmouseup="stopPttBroadcast()" 
+                  onmouseleave="stopPttBroadcast()"
+                  ontouchstart="startPttBroadcast(event)"
+                  ontouchend="stopPttBroadcast(event)"
+                  class="w-48 h-20 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 active:scale-95 transition-all shadow-xl shadow-purple-600/30 flex flex-col items-center justify-center gap-1 select-none cursor-pointer border border-purple-400/30">
+            <span class="text-2xl" id="btn-ptt-icon">🎙️</span>
+            <span class="font-bold text-sm tracking-wider" id="btn-ptt-text">按住喊话广播</span>
+            <span class="text-[9px] text-purple-200/80">(松开自动停止)</span>
+          </button>
+
+          <!-- 实时麦克风音量电平条 -->
+          <div class="w-48 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+            <div id="voice-mic-level-bar" class="h-full bg-emerald-400 transition-all duration-75" style="width: 0%"></div>
+          </div>
+
+          <p id="voice-mic-tip" class="text-[10px] text-slate-400">
+            初次使用时请在浏览器弹出提示中允许麦克风访问权限
+          </p>
+        </div>
+
+        <!-- 3. 常用预设快捷语音/提醒广播 -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-slate-800 flex items-center gap-1.5">
+              <span>⚡</span> 常用语音快捷提醒（点击立即下发）：
+            </span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="sendQuickAlert('请各位玩家佩戴好头显，并在地毯安全区内站稳做好准备。', 'ready')" class="p-2.5 rounded-xl border border-slate-200 hover:border-purple-300 hover:bg-purple-50/50 bg-white text-left transition flex flex-col gap-1 group">
+              <div class="flex items-center justify-between font-bold text-slate-800 group-hover:text-purple-700">
+                <span>🎮 准备与佩戴提醒</span>
+                <span class="text-[10px] text-purple-600 opacity-0 group-hover:opacity-100">下发 ➔</span>
+              </div>
+              <p class="text-[10px] text-slate-500 line-clamp-2">"请各位玩家佩戴好头显，并在地毯安全区内站稳..."</p>
+            </button>
+
+            <button onclick="sendQuickAlert('体验时间还剩 3 分钟，请抓紧时间完成当前关卡任务。', 'countdown')" class="p-2.5 rounded-xl border border-slate-200 hover:border-amber-300 hover:bg-amber-50/50 bg-white text-left transition flex flex-col gap-1 group">
+              <div class="flex items-center justify-between font-bold text-slate-800 group-hover:text-amber-700">
+                <span>⏱️ 体验倒计时 (3分钟)</span>
+                <span class="text-[10px] text-amber-600 opacity-0 group-hover:opacity-100">下发 ➔</span>
+              </div>
+              <p class="text-[10px] text-slate-500 line-clamp-2">"体验时间还剩 3 分钟，请抓紧时间完成当前关卡..."</p>
+            </button>
+
+            <button onclick="sendQuickAlert('请注意脚下安全，请勿超出地面安全防撞边界。', 'safety')" class="p-2.5 rounded-xl border border-slate-200 hover:border-rose-300 hover:bg-rose-50/50 bg-white text-left transition flex flex-col gap-1 group">
+              <div class="flex items-center justify-between font-bold text-slate-800 group-hover:text-rose-700">
+                <span>⚠️ 场地防撞边界安全</span>
+                <span class="text-[10px] text-rose-600 opacity-0 group-hover:opacity-100">下发 ➔</span>
+              </div>
+              <p class="text-[10px] text-slate-500 line-clamp-2">"请注意脚下安全，请勿超出地面安全防撞边界..."</p>
+            </button>
+
+            <button onclick="sendQuickAlert('本局游戏体验已结束，请玩家原地站立，由工作人员协助摘取头戴设备。', 'finish')" class="p-2.5 rounded-xl border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 bg-white text-left transition flex flex-col gap-1 group">
+              <div class="flex items-center justify-between font-bold text-slate-800 group-hover:text-emerald-700">
+                <span>🏁 体验结束摘机提醒</span>
+                <span class="text-[10px] text-emerald-600 opacity-0 group-hover:opacity-100">下发 ➔</span>
+              </div>
+              <p class="text-[10px] text-slate-500 line-clamp-2">"本局游戏已结束，请玩家原地站立由工作人员协助摘机..."</p>
+            </button>
+          </div>
+        </div>
+
+        <!-- 4. 自定义文本广播输入 -->
+        <div class="flex items-center gap-2">
+          <input type="text" id="voice-custom-alert-input" onkeydown="if(event.key==='Enter') sendCustomAlert()" placeholder="输入自定义广播内容，按回车或点击发送..." class="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-purple-500" />
+          <button onclick="sendCustomAlert()" class="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 shadow-sm">
+            <span>📢</span> 发送提醒
+          </button>
+        </div>
+
+        <!-- 5. 局域网房间隔离拓扑列表 -->
+        <div class="border-t border-slate-100 pt-3">
+          <div class="flex items-center justify-between mb-2">
+            <span class="font-bold text-slate-700 flex items-center gap-1">
+              <span>🏠</span> 局域网语音房间拓扑列表 (<span id="voice-room-count">0</span> 个)
+            </span>
+            <span class="text-[10px] text-slate-400">WebRTC SFU 端口: 7880 / 50000-60000</span>
+          </div>
+
+          <div id="voice-room-list" class="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+            <div class="text-[11px] text-slate-400 text-center py-3">加载语音房间中...</div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- 底部控制与运维 -->
+      <div class="px-5 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <button onclick="restartVoiceCore()" class="text-[11px] text-purple-700 hover:text-purple-900 font-medium underline flex items-center gap-1">
+            <span>🔄</span> 重启语音核心
+          </button>
+        </div>
+        <button onclick="closeVoiceBroadcastModal()" class="px-4 py-1.5 bg-slate-800 text-white rounded-xl text-xs font-bold hover:bg-slate-700 transition">
+          完成 / 关闭
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast 提示框 -->
   <div id="toast" class="fixed bottom-6 right-6 bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-xl text-xs flex items-center gap-2 transform translate-y-20 opacity-0 transition-all duration-300 z-50">
     <span id="toast-icon">✓</span>
     <span id="toast-msg">操作已执行</span>
   </div>
 
-  <script src="/app.js?v=2.2.0"></script>
+  <script src="/lib/livekit-client.umd.min.js"></script>
+  <script src="/lib/qrcode.min.js?v=1.5.0"></script>
+  <script src="/app.js?v=1.5.0"></script>
 </body>
 </html>

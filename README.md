@@ -11,6 +11,7 @@ PicoManager 是面向 PICO VR 场馆运营场景的 Windows 管理系统，用�
 - 批量启动/停止应用、调节音量、亮屏/熄屏、重启和关机
 - 实时画面监看、视频流状态检测与故障诊断
 - 无线 ADB 扫描、连接、APK 安装和文件推送
+- 局域网实时语音对讲与广播（内置 LiveKit 服务，支持分组房间隔离与 UDP 自动发现）
 - OTA 更新与部署包管理
 - Tauri 桌面客户端和浏览器管理台
 
@@ -21,6 +22,7 @@ PicoManager 是面向 PICO VR 场馆运营场景的 Windows 管理系统，用�
 - 管理电脑与 PICO 设备位于同一局域网
 - 默认 HTTP 端口：`8999`
 - 默认 UDP 端口：`8998`
+- 默认语音服务端口：`7880`（WebSocket / 信令）、`7881`（WebRTC TCP）、`50000-60000`（WebRTC UDP）
 
 ## 快速开始
 
@@ -30,11 +32,11 @@ PicoManager 是面向 PICO VR 场馆运营场景的 Windows 管理系统，用�
 4. 运行部署包内的启动脚本，或直接运行 `PicoManager.Server.exe`。
 5. 在浏览器访问 [http://localhost:8999](http://localhost:8999)。
 
-> 首次使用前，请确认 Windows 防火墙允许程序访问专用网络，并确保 `8999/TCP` 和 `8998/UDP` 未被其他程序占用。
+> 首次使用前，请确认 Windows 防火墙允许程序访问专用网络，并确保 `8999/TCP`、`8998/UDP` 及语音服务端口（`7880/TCP`、`7881/TCP`、`50000-60000/UDP`）未被其他程序占用。
 
 ## 配置
 
-主要运行参数位于 [`config.json`](config.json)，包括 Web/UDP 端口、设备别名、默认项目和项目列表。修改后请重启服务使配置生效。
+主要运行参数位于 [`config.json`](config.json)，包括 Web/UDP 端口、设备别名、设备分组、默认项目、项目列表以及局域网语音服务配置（`VoiceConfig`）。修改后请重启服务使配置生效。
 
 建议在正式部署前根据现场网络和设备规划调整配置，并妥善备份现有配置文件。
 
@@ -53,12 +55,6 @@ PicoManager 是面向 PICO VR 场馆运营场景的 Windows 管理系统，用�
 dotnet build src\PicoManager.Server\PicoManager.Server.csproj -c Release
 ```
 
-### 部署工具
-
-```powershell
-dotnet build tools\PicoDeployer\PicoDeployer.csproj -c Release
-```
-
 ### Tauri 桌面端
 
 ```powershell
@@ -71,6 +67,7 @@ npm run build
 - .NET 10 / ASP.NET Core
 - Tauri 2 / Rust
 - PICO Enterprise Suite 原生 SDK
+- LiveKit Server / WebRTC（局域网语音对讲与广播）
 - SignalR、UDP 与 ADB
 
 ## 项目文档
